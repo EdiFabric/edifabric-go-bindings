@@ -11,16 +11,19 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
-	ef "github.com/EdiFabric/edifabric-go-bindings"
+	ef "github.com/EdiFabric/edifabric-go-bindings/v2"
 )
 
 // Free plan serial published in the ediFabric Native documentation.
@@ -28,6 +31,7 @@ const defaultSerial = "bd96a836feca45cb91c86ee65d281f52"
 
 var (
 	mapPath          string
+	model837PPath    string
 	sampleEDI        []byte
 	sampleEDIInvalid []byte
 	parseConfig      []byte
@@ -279,12 +283,124 @@ func demoIterators(parsedJSON []byte) {
 	fmt.Printf("  IterMerge -> %d segments\n", segments)
 }
 
+// demoModels calls AddModel, CountModels, RemoveModel.
+func demoModels() {
+	section("Models by value: AddModel, CountModels, RemoveModel, ClearModels")
+
+	model := must(os.ReadFile(model837PPath))
+	check(ef.AddModel(model, ""))
+	fmt.Println("  AddModel <- map/model837P.json (no key: added under each message's keys)")
+	check(ef.AddModel(model, "837:005010X222A1:ACME"))
+	fmt.Println("  AddModel <- the same model under the key 837:005010X222A1:ACME")
+	fmt.Println("  CountModels ->", must(ef.CountModels()))
+	check(ef.RemoveModel("837:005010X222A1:ACME"))
+	fmt.Println("  RemoveModel(837:005010X222A1:ACME) -> CountModels", must(ef.CountModels()))
+	var nativeErr *ef.Error
+	if err := ef.RemoveModel("850"); errors.As(err, &nativeErr) {
+		fmt.Printf("  RemoveModel(850) -> %d %s\n", nativeErr.Code, nativeErr.Message)
+	}
+}
+
+// demoTypedNumbers parses with json.typed_numbers and builds back with BuildWithModels.
+func demoTypedNumbers() []byte {
+	section("Typed numbers: Parse with json.typed_numbers, BuildWithModels")
+
+	output, _, err := ef.Parse(sampleEDI, ef.ParseJSON, []byte(`{"json":{"typed_numbers":true}}`))
+	check(err)
+	fmt.Println("  R and Nn elements are JSON numbers:", preview(string(output), 300))
+	edi := must(ef.BuildWithModels(output, lineEnding(), ""))
+	fmt.Printf("  BuildWithModels -> %d bytes of X12, by the model of each transaction\n", len(edi))
+	fmt.Println(preview(string(edi), 400))
+	return output
+}
+
+// demoParseStream calls ParseStream with a file and with a buffer.
+func demoParseStream() {
+	section("Streaming parse: ParseStream to a file")
+
+	file := must(os.CreateTemp("", "837p-*.json"))
+	defer os.Remove(file.Name())
+	length, offset, err := ef.ParseStream(sampleEDI, file, ef.ParseJSONValidate, parseConfig)
+	check(errors.Join(err, file.Close()))
+	fmt.Printf("  ParseStream -> %d bytes written to %s, validation from byte %d\n", length, file.Name(), offset)
+
+	var buffer bytes.Buffer
+	length, _, err = ef.ParseStream(sampleEDI, &buffer, ef.ParseJSON, nil)
+	check(err)
+	fmt.Printf("  ParseStream to a bytes.Buffer -> %d bytes\n", length)
+}
+
+// demoSessions opens two splits on two goroutines, then a merge and a merge by the models.
+func demoSessions(typedJSON []byte) {
+	section("Sessions: OpenSplit on two goroutines, OpenMerge, OpenMergeWithModels")
+
+	// Two splits at once, each on its own goroutine: StartSplit allows only one.
+	sizes := make([][]int, 2)
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i := range sizes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			session, err := ef.OpenSplit(sampleEDI, ef.ParseJSON, splitConfig)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			defer session.Close()
+			for part, err := range session.All() {
+				if err != nil {
+					errs[i] = err
+					return
+				}
+				sizes[i] = append(sizes[i], len(part.Payload))
+			}
+		}()
+	}
+	wg.Wait()
+	check(errors.Join(errs...))
+	for i, list := range sizes {
+		fmt.Printf("  OpenSplit %d -> sizes %v\n", i+1, list)
+	}
+
+	parsed, _, err := ef.Parse(sampleEDI, ef.ParseJSON, nil)
+	check(err)
+	merge := must(ef.OpenMerge(parsed))
+	segments := 0
+	for _, err := range merge.All() {
+		check(err)
+		segments++
+	}
+	check(merge.Close())
+	fmt.Printf("  OpenMerge -> %d segments\n", segments)
+
+	withModels := must(ef.OpenMergeWithModels(typedJSON, ""))
+	defer withModels.Close()
+	var first []byte
+	segments = 0
+	for segment, err := range withModels.All() {
+		check(err)
+		if first == nil {
+			first = segment
+		}
+		segments++
+	}
+	fmt.Printf("  OpenMergeWithModels (typed numbers) -> %d segments, first %s\n", segments, first)
+}
+
+func lineEnding() string {
+	if runtime.GOOS == "windows" {
+		return string([]byte{13, 10})
+	}
+	return string([]byte{10})
+}
+
 // demoTeardown calls ClearCache, ShutdownLogger.
 func demoTeardown() {
 	section("Teardown: ClearCache, ShutdownLogger")
 
 	check(ef.ClearCache())
-	fmt.Println("  ClearCache -> map, license, stream state and results reset")
+	fmt.Println("  ClearCache -> map, models, license, sessions, stream state and results reset")
 	check(ef.ShutdownLogger())
 	fmt.Println("  ShutdownLogger -> logger stopped")
 }
@@ -322,6 +438,14 @@ func runDemos(serial string) (err error) {
 	demoBuild(parsedJSON)
 	demoMerge(parsedJSON)
 	demoIterators(parsedJSON)
+
+	// Native 2.0.0
+	demoModels()
+	typedJSON := demoTypedNumbers()
+	demoParseStream()
+	demoSessions(typedJSON)
+	check(ef.ClearModels())
+	fmt.Println("  ClearModels -> the models added are removed; the map stays")
 	demoTeardown()
 	return nil
 }
@@ -341,6 +465,7 @@ func run() int {
 	}
 
 	mapPath = filepath.Join(*rootFlag, "map", "map.json")
+	model837PPath = filepath.Join(*rootFlag, "map", "model837P.json")
 	sampleEDI = must(os.ReadFile(filepath.Join(*rootFlag, "edi", "837p.txt")))
 	sampleEDIInvalid = must(os.ReadFile(filepath.Join(*rootFlag, "edi", "837p_error.txt")))
 	parseConfig = must(json.Marshal(parseSettings))

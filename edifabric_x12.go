@@ -6,6 +6,9 @@
 // anything else is an error whose message comes from GetError.
 //
 // The wrappers handle grow-and-retry internally and return *Error on failure.
+//
+// Native 2.0.0 added models by value (AddModel), BuildWithModels, ParseStream, and split and
+// merge sessions (OpenSplit, OpenMerge) that can run on several goroutines at once.
 // The library is loaded with purego, so cgo and a C compiler are not required.
 package edifabricx12
 
@@ -46,40 +49,45 @@ const (
 
 // Library-level error codes. Validation codes come from the engine.
 const (
-	CodeSuccess                 = 0
-	CodeInsufficientCapacity    = 1
-	CodeUnknown                 = 501
-	CodeNoConnection            = 502
-	CodeModelMapInvalid         = 503
-	CodeIncorrectInput          = 611
-	CodeLoggerInitialization    = 612
-	CodeMapDeserialization      = 613
-	CodeIncorrectCapacity       = 614
-	CodeMapNotSet               = 615
-	CodeIncorrectMode           = 616
-	CodeNoJSON                  = 617
-	CodeValidationUnavailable   = 618
-	CodeValidationSerialization = 619
-	CodeIncorrectToken          = 620
-	CodeConfigDeserialization   = 621
-	CodeSplitSegmentIDMissing   = 622
-	CodeSplitNotStarted         = 623
-	CodeNoResult                = 624
-	CodeResultSizeMismatch      = 625
-	CodeMergeNotStarted         = 626
-	CodeIncorrectOutputPointer  = 627
-	CodeIncorrectSerial         = 628
-	CodeLicenseNotInstalled     = 629
-	CodeAppVersionExceeded      = 630
-	CodeTokenExpired            = 631
-	CodeTokenMissing            = 632
-	CodeMaxLicensesExceeded     = 633
-	CodeLicenseSnapshotMissing  = 634
-	CodeLicenseNotSet           = 635
-	CodeRateExceeded            = 636
-	CodeInvalidJSON             = 637
-	CodeIncorrectLicense        = 638
-	CodeLicenseQuotaExceeded    = 639
+	CodeSuccess                  = 0
+	CodeInsufficientCapacity     = 1
+	CodeUnknown                  = 501
+	CodeNoConnection             = 502
+	CodeModelMapInvalid          = 503
+	CodeIncorrectInput           = 611
+	CodeLoggerInitialization     = 612
+	CodeMapDeserialization       = 613
+	CodeIncorrectCapacity        = 614
+	CodeMapNotSet                = 615
+	CodeIncorrectMode            = 616
+	CodeNoJSON                   = 617
+	CodeValidationUnavailable    = 618
+	CodeValidationSerialization  = 619
+	CodeIncorrectToken           = 620
+	CodeConfigDeserialization    = 621
+	CodeSplitSegmentIDMissing    = 622
+	CodeSplitNotStarted          = 623
+	CodeNoResult                 = 624
+	CodeResultSizeMismatch       = 625
+	CodeMergeNotStarted          = 626
+	CodeIncorrectOutputPointer   = 627
+	CodeIncorrectSerial          = 628
+	CodeLicenseNotInstalled      = 629
+	CodeAppVersionExceeded       = 630
+	CodeTokenExpired             = 631
+	CodeTokenMissing             = 632
+	CodeMaxLicensesExceeded      = 633
+	CodeLicenseSnapshotMissing   = 634
+	CodeLicenseNotSet            = 635
+	CodeRateExceeded             = 636
+	CodeInvalidJSON              = 637
+	CodeIncorrectLicense         = 638
+	CodeLicenseQuotaExceeded     = 639
+	CodeLicenseServerUnreachable = 640
+	CodeModelIncorrect           = 641
+	CodeModelNotFound            = 642
+	CodeSessionNotFound          = 643
+	CodeOutputAborted            = 644
 )
 
 // Error is returned when a native call returns a non-zero status code.
@@ -204,6 +212,7 @@ func bind(path string) (*Library, error) {
 		}
 		purego.RegisterFunc(f.fptr, symbol)
 	}
+	bindV2(handle)
 	cFreeError = nil
 	if symbol, err := lookupSymbol(handle, "free_error"); err == nil && symbol != 0 {
 		purego.RegisterFunc(&cFreeError, symbol)
@@ -394,7 +403,8 @@ func ShutdownLogger() error {
 	return Check(cShutdownLogger(), "shutdown_logger")
 }
 
-// ClearCache resets the model map, split/merge state, last result, license, and logger.
+// ClearCache resets the model map and added models, split/merge state and sessions, last
+// result, license, and logger. Call it when nothing else is running.
 func ClearCache() error {
 	if err := ensure(); err != nil {
 		return err
@@ -509,14 +519,26 @@ func SetMap(mapJSON []byte) error {
 //
 // offset is 0 for ParseJSON; for ParseJSONValidate and ParseJSONValidateAck it
 // marks where the validation and acknowledgment section begins inside output.
-// config may be nil.
+// config may be nil; {"json": {"typed_numbers": true}} writes the R and Nn elements as JSON
+// numbers (build those back with BuildWithModels).
+//
+// The library is asked for the output's size first and keeps the output, so the second call
+// only copies it.
 func Parse(edi []byte, mode ParseMode, config []byte) (output []byte, offset int, err error) {
 	if err := ensure(); err != nil {
 		return nil, 0, err
 	}
 	inputPtr, inputLength := buffer(edi)
 	configPtr, configLength := buffer(config)
-	capacity := max(4096, len(edi)*12)
+	var size, sizeOffset int32
+	rc := cParse(inputPtr, inputLength, int32(mode), configPtr, configLength, nil, 0, &size, &sizeOffset)
+	if rc == CodeSuccess {
+		return []byte{}, int(sizeOffset), nil
+	}
+	if rc != CodeInsufficientCapacity {
+		return nil, 0, Check(rc, "parse")
+	}
+	capacity := max(1, int(size))
 	for {
 		buf := make([]byte, capacity)
 		var outputLength, outputOffset int32

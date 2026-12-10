@@ -14,7 +14,7 @@ Cloud: https://www.edifabric.com/products.html.
 
 ## Install
 
-`go get github.com/EdiFabric/edifabric-go-bindings`
+`go get github.com/EdiFabric/edifabric-go-bindings/v2`
 
 The module bundles the native library (no cgo).
 
@@ -23,7 +23,7 @@ The module bundles the native library (no cgo).
 Do these once per process, in this order, before any parse, build, split or merge:
 
 ```go
-import ef "github.com/EdiFabric/edifabric-go-bindings"
+import ef "github.com/EdiFabric/edifabric-go-bindings/v2"
 
 serial := os.Getenv("EDIFABRIC_SERIAL") // or the demo serial bd96a836feca45cb91c86ee65d281f52
 ef.LoadLibrary("")
@@ -42,8 +42,17 @@ output, offset, err := ef.Parse(edi, ef.ParseJSONValidate, nil)
    with `ef.SetSerial`: it still works, but checks the serial online on every operation.
 3. Set the model map: `ef.SetMap`. `{"default": serial, "maps": {}}` downloads each transaction's model
    from the online spec library; map `message:version` keys to local model files to work offline. Parsing or
-   splitting before this fails with error 615.
+   splitting before this fails with error 615. Or, or as well, add models by value with `ef.AddModel(modelJSON, "")`: they're looked up before the map.
 4. Then call `ef.Parse`, `ef.Build`, or split and merge. On failure the binding returns an `error`.
+
+## Native 2.0.0 functions
+
+- `ef.ParseStream(edi, writer, mode, config)`: the parse output written to an `io.Writer` as it's made. Use it for large files.
+- `ef.OpenSplit(...)`, `ef.OpenMerge(...)`, `ef.OpenMergeWithModels(...)`: sessions; `defer session.Close()`. Any number
+  can be open at once, on different goroutines; prefer them to `StartSplit`/`StartMerge` in new code.
+- `{"json": {"typed_numbers": true}}` in the config writes R and Nn elements as JSON numbers. Build that JSON with
+  `ef.BuildWithModels`, not `ef.Build`.
+- `ef.AddModel`, `ef.RemoveModel`, `ef.ClearModels`, `ef.CountModels`: models by value.
 
 ## Parse modes
 
@@ -62,6 +71,7 @@ output, offset, err := ef.Parse(edi, ef.ParseJSONValidate, nil)
 - **628 / 635**: the process isn't licensed. Call the ensure-token step first.
 - **615**: set the model map before parsing or splitting.
 - **640**: the license server can't be reached and no valid token is cached. Check network, firewall and proxy.
+- **641**: `add_model` was given JSON that isn't a Native model. **643**: a closed session was used.
 - The full error table is in README.md.
 
 ## Models and JSON
@@ -72,8 +82,9 @@ output, offset, err := ef.Parse(edi, ef.ParseJSONValidate, nil)
 
 ## Threading
 
-The library keeps process-wide state (model map, license, the active split reader and merge writer). Parse and
-build calls are independent, but don't interleave one split or merge sequence with another from a different thread.
+Parse, `ParseStream`, build and sessions can run at once on different goroutines, for different files. Use each
+session from one goroutine at a time. `StartSplit`/`Split` and `StartMerge`/`Merge` are one of each per process:
+don't interleave them; use sessions. Call `ClearCache` only when nothing else is running.
 
 ## Working in this repository
 

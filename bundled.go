@@ -15,7 +15,7 @@ var bundled struct {
 // RegisterBundledLibrary registers a native library embedded in the program.
 // LoadLibrary writes it to the user cache folder and loads it from there when
 // no other library is found. Importing
-// github.com/EdiFabric/edifabric-go-bindings/native registers the library for
+// github.com/EdiFabric/edifabric-go-bindings/native/v2 registers the library for
 // the target platform, so most programs never call this directly.
 func RegisterBundledLibrary(fileName string, data []byte) {
 	mu.Lock()

@@ -19,7 +19,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
-$module = 'github.com/EdiFabric/edifabric-go-bindings'
+$module = 'github.com/EdiFabric/edifabric-go-bindings/v2'
+$nativeModule = 'github.com/EdiFabric/edifabric-go-bindings/native/v2'
 $tags = "v$Version", "native/v$Version"
 
 function Invoke-Checked {
@@ -48,7 +49,7 @@ foreach ($dir in 'native', 'scripts/smoke-test') {
     Push-Location $dir
     try {
         Invoke-Checked go mod edit "-require=$module@v$Version"
-        if ($dir -eq 'scripts/smoke-test') { Invoke-Checked go mod edit "-require=$module/native@v$Version" }
+        if ($dir -eq 'scripts/smoke-test') { Invoke-Checked go mod edit "-require=$nativeModule@v$Version" }
         Invoke-Checked go mod tidy
     }
     finally { Pop-Location }
@@ -72,6 +73,7 @@ New-Item -ItemType Directory $smoke | Out-Null
 try {
     $exe = Join-Path $smoke 'smoke-test.exe'
     Invoke-Checked go build -C scripts/smoke-test -o $exe .
+    $env:EDIFABRIC_SAMPLES = (Get-Location).Path
     Push-Location $smoke
     try { Invoke-Checked $exe }
     finally { Pop-Location }
@@ -94,10 +96,10 @@ Invoke-Checked git push $Remote HEAD @tags
 $env:GOPROXY = 'https://proxy.golang.org'
 Push-Location ([IO.Path]::GetTempPath())
 try {
-    Invoke-Checked go mod download -json "$module@v$Version" "$module/native@v$Version"
+    Invoke-Checked go mod download -json "$module@v$Version" "$nativeModule@v$Version"
 }
 finally {
     Remove-Item Env:GOPROXY
     Pop-Location
 }
-Write-Host "Released $module v$Version and $module/native v$Version."
+Write-Host "Released $module v$Version and $nativeModule v$Version."

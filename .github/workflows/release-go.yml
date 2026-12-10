@@ -50,6 +50,10 @@ jobs:
           path: natives
       - run: bash scripts/stage-natives.sh
       - name: Load the embedded library from a folder without one
+        env:
+          # A serial of your own keeps the smoke tests off the demo serial's small daily quota.
+          EDIFABRIC_SERIAL: ${{ secrets.EDIFABRIC_SERIAL }}
+          EDIFABRIC_SAMPLES: ${{ github.workspace }}
         run: |
           go build -C scripts/smoke-test -o "$RUNNER_TEMP/smoke/smoke-test" .
           cd "$RUNNER_TEMP/smoke" && ./smoke-test

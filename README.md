@@ -1,6 +1,6 @@
 # ediFabric Native: X12 and HIPAA EDI parser for Go
 
-Parse, validate and generate **X12 EDI** and **HIPAA 5010** files in Go: convert X12 to JSON and JSON back to X12, validate 837 claims, 835 remittances, 834 enrollments, 270/271 eligibility, 850 purchase orders, 856 ship notices and 810 invoices, and generate 999 and 997 acknowledgments. Install with `go get github.com/EdiFabric/edifabric-go-bindings`. It runs without an account on the demo serial key.
+Parse, validate and generate **X12 EDI** and **HIPAA 5010** files in Go: convert X12 to JSON and JSON back to X12, validate 837 claims, 835 remittances, 834 enrollments, 270/271 eligibility, 850 purchase orders, 856 ship notices and 810 invoices, and generate 999 and 997 acknowledgments. Install with `go get github.com/EdiFabric/edifabric-go-bindings/v2`. It runs without an account on the demo serial key.
 
 **ediFabric Native** is a self-contained, high-performance X12 EDI native shared library. It converts X12 EDI to JSON (and back),
 validates transaction sets, and generates acknowledgments — callable from **any
@@ -23,8 +23,8 @@ They load the library at runtime, so **cgo and a C compiler are not required**.
 ## Install
 
 ```bash
-go get github.com/EdiFabric/edifabric-go-bindings@v1.2.2
-go get github.com/EdiFabric/edifabric-go-bindings/native@v1.2.2
+go get github.com/EdiFabric/edifabric-go-bindings/v2@v2.0.0
+go get github.com/EdiFabric/edifabric-go-bindings/native/v2@v2.0.0
 ```
 
 The second module is optional. Import it once, anywhere in your program, to embed the
@@ -32,7 +32,7 @@ ediFabric Native library for the target platform: Windows x64, Linux x64 and arm
 (glibc 2.34 or later), or macOS arm64 (12 or later).
 
 ```go
-import _ "github.com/EdiFabric/edifabric-go-bindings/native"
+import _ "github.com/EdiFabric/edifabric-go-bindings/native/v2"
 ```
 
 On first use the library is written to the user cache folder under `edifabric-x12/`
@@ -106,7 +106,7 @@ All strings and payloads cross the boundary as **UTF‑8 byte buffers**
 Add the module to your project:
 
 ```bash
-go get github.com/EdiFabric/edifabric-go-bindings
+go get github.com/EdiFabric/edifabric-go-bindings/v2
 ```
 
 ```go
@@ -117,7 +117,7 @@ import (
 	"log"
 	"os"
 
-	ef "github.com/EdiFabric/edifabric-go-bindings"
+	ef "github.com/EdiFabric/edifabric-go-bindings/v2"
 )
 
 func main() {
@@ -221,11 +221,75 @@ for segment, err := range ef.IterMerge(transactions) {
 Both wrap the underlying `StartSplit`/`Split`/`GetResult` and
 `StartMerge`/`Merge`/`GetResult` sequences, which you can also drive directly.
 Iteration stops after the first error.
+There is one of each per process; to split or merge several files at once, use sessions.
+
+### Sessions (Native 2.0.0)
+
+A session is a split or a merge of its own, so any number can be open at once, on different goroutines.
+Close each one when done:
+
+```go
+session, err := ef.OpenSplit(edi, ef.ParseJSON, config)
+if err != nil {
+	log.Fatal(err)
+}
+defer session.Close()
+for part, err := range session.All() {
+	if err != nil {
+		log.Fatal(err)
+	}
+	handle(part.Payload)
+}
+```
+
+`OpenMerge` gives a `MergeSession` with the same `All`, `Next` and `Close`; `OpenMergeWithModels` merges by
+the models, as `BuildWithModels` builds.
+
+### Streaming the parse output (Native 2.0.0)
+
+`Parse` returns the whole output. `ParseStream` writes it to an `io.Writer` in blocks as it's made, so a
+large file's JSON is never held in memory:
+
+```go
+out, err := os.Create("claims.json")
+if err != nil {
+	log.Fatal(err)
+}
+defer out.Close()
+length, offset, err := ef.ParseStream(edi, out, ef.ParseJSONValidate, nil)
+```
+
+The blocks are written during the call, on the calling goroutine. An error from the writer stops the parse
+and is returned as is.
+
+### Models by value (Native 2.0.0)
+
+`AddModel` adds a model's JSON as well as, or instead of, the map. A parse or split looks in the models
+added first, then in the map:
+
+```go
+model, _ := os.ReadFile("model837P.json")
+err := ef.AddModel(model, "")                  // under each message's keys
+err = ef.AddModel(acme850, "850:004010:ACME")  // under a key of your own
+err = ef.RemoveModel("850:004010:ACME")
+err = ef.ClearModels()
+```
 
 ### Building EDI
 
 ```go
 ediText, err := ef.Build(transactions, "\r\n") // "" for compact output
+```
+
+### Numbers as JSON numbers (Native 2.0.0)
+
+With `{"json": {"typed_numbers": true}}` in the config, `Parse` writes the R and Nn elements as JSON
+numbers instead of strings; an Nn has its decimals implied, so `16000` in an N2 is `160.00`. Build such JSON
+with `BuildWithModels`, which builds by the model of each transaction:
+
+```go
+output, _, err := ef.Parse(edi, ef.ParseJSON, []byte(`{"json":{"typed_numbers":true}}`))
+x12, err := ef.BuildWithModels(output, "\r\n", "")
 ```
 
 ## API reference
@@ -236,7 +300,8 @@ Conventions used by every function:
 - Inputs are UTF‑8 `byte*` + `int length`.
 - Output functions use **grow-and-retry**: if the buffer is too small the call
   returns `1` (`InsufficientCapacity`) and writes the required size into the
-  length out-parameter; reallocate and call again.
+  length out-parameter; reallocate and call again. `parse` keeps the output that
+  didn't fit, so the second call only copies it: the wrappers ask for the size first.
 - Exceptions never cross the boundary.
 
 Every wrapper returns an `*ef.Error` (with `Code`, `Message`, and `API`, the C
@@ -257,6 +322,9 @@ if errors.As(err, &nativeErr) && nativeErr.Code == ef.CodeLicenseQuotaExceeded {
 | Lifecycle | `InitLogger`, `ShutdownLogger`, `ClearCache` |
 | Licensing | `EnsureToken`, `GetAppVersion`, `GetToken`, `ValidateToken`, `SetToken`, `GetTokenExpiration`, `TicksToTime`, `SetSerial` |
 | Model map | `SetMap` |
+| Models by value (2.0.0) | `AddModel`, `RemoveModel`, `ClearModels`, `CountModels` |
+| Processing (2.0.0) | `ParseStream`, `BuildWithModels` |
+| Sessions (2.0.0) | `OpenSplit`, `OpenMerge`, `OpenMergeWithModels`, `SplitSession`, `MergeSession` |
 | Processing | `Parse`, `StartSplit`, `Split`, `Build`, `StartMerge`, `Merge`, `GetResult` |
 | Errors | `GetError`, `RawGetError`, `FreeError`, `DecodeString`, `Check` |
 | Wrappers | `IterSplit`, `IterMerge` |
@@ -434,11 +502,14 @@ The easiest way to get the splitter configuration is to select the copy button n
 
 ## Threading
 
-The library holds process-global state (model map, active split reader, active
-merge writer, last result, license) behind an internal lock. `Parse` and `Build`
-are independent per call and safe to run from several goroutines, but each split
-or merge sequence must run to completion without another split or merge
-interleaving from a different goroutine.
+- `Parse`, `ParseStream`, `Build`, `BuildWithModels` and sessions can run at once on different goroutines, for
+  different files. The models (`SetMap`, `AddModel`) are shared.
+- Use each session from one goroutine at a time.
+- `StartSplit`/`Split`, `StartMerge`/`Merge` and `GetResult` are one split and one merge for the process:
+  don't interleave them. Use sessions instead.
+- Changing the models while files are parsed is safe: a parse uses the models as they were when it looked
+  them up.
+- `ClearCache` forgets the license and the models and closes the sessions: call it when nothing else is running.
 
 ## Error codes
 
@@ -463,7 +534,7 @@ if you wish to continue.
 | 612 | The logger failed to log |
 | 613 | The map configuration file is invalid |
 | 614 | The output capacity must be positive |
-| 615 | Models map must be set before parsing or splitting |
+| 615 | Models map must be set, or models added, before parsing or splitting |
 | 616 | Mode must be any of: 1 - Parse, 2 - Parse and Validate, 3 - Parse and Validate and Acknowledge |
 | 617 | Parser failed. Contact support@edifabric.com and include a sample project/file to reproduce the issue |
 | 618 | Validation failed. Contact support@edifabric.com and include a sample project/file to reproduce the issue |
@@ -489,6 +560,10 @@ if you wish to continue.
 | 638 | The operation is not supported by your license |
 | 639 | Community daily quota exceeded. Your license has reached its daily call limit. Upgrade your plan at edifabric.com to continue |
 | 640 | The license server can't be reached and no valid token is cached. Check the internet connection, firewall and proxy settings, and try again. Contact support@edifabric.com if this continues |
+| 641 | The model isn't Native JSON, or has no transaction to map it by and no key was given. Enable logging for additional details |
+| 642 | No model was added with this key |
+| 643 | No session is open with this handle: it was closed, or cleared with `clear_cache` |
+| 644 | The output callback returned other than 0, so the parse was stopped |
 
 ## Troubleshooting
 

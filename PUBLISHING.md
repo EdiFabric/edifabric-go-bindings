@@ -2,12 +2,13 @@
 
 Go has no package registry to upload to: `go get` downloads modules from their git repository
 through the public module proxy (proxy.golang.org), and a version is a git tag. This repository
-holds two modules, released together with the same version:
+holds two modules, released together with the same version. From 2.0.0 their paths end in the major
+version (`/v2`, `native/v2`), as Go requires for v2 and later; a 3.0.0 would move them to `/v3`:
 
 | Module | Tag | Contents |
 | --- | --- | --- |
-| `github.com/EdiFabric/edifabric-go-bindings` | `v1.2.0` | the bindings |
-| `github.com/EdiFabric/edifabric-go-bindings/native` | `native/v1.2.0` | the four native libraries in `native/bin/<rid>/`, embedded with `go:embed` |
+| `github.com/EdiFabric/edifabric-go-bindings/v2` | `v2.0.0` | the bindings |
+| `github.com/EdiFabric/edifabric-go-bindings/native/v2` | `native/v2.0.0` | the four native libraries in `native/bin/<rid>/`, embedded with `go:embed` |
 
 The `native` package embeds only the library for the target (`windows/amd64`, `linux/amd64`,
 `linux/arm64`, `darwin/arm64`) and passes it to `edifabricx12.RegisterBundledLibrary`, which
@@ -34,7 +35,10 @@ after the native build for that version is uploaded there.
    required reviewers. The workflow pushes the release commit and tags with the workflow token.
    If the default branch is protected against direct pushes, allow
    `github-actions[bot]` to bypass the rule, or release from your machine instead.
-3. For releasing from your machine only: Go 1.25+ and push rights to the repository.
+3. Add a repository secret `EDIFABRIC_SERIAL` (**Settings > Secrets and variables > Actions**) with a
+   Developer or Enterprise serial. The smoke tests parse on every platform, and the demo serial's daily quota
+   (error 639) runs out quickly. Without the secret they fall back to the demo serial.
+4. For releasing from your machine only: Go 1.25+ and push rights to the repository.
 
 ## Release
 
@@ -44,14 +48,14 @@ after the native build for that version is uploaded there.
 3. Validate:
    - GitHub: **Actions > Release Go modules > Run workflow** with the version and **dry-run**
      checked
-   - or locally: `./scripts/release.ps1 -Version 1.2.0 -DryRun` (Windows) or
-     `scripts/release.sh 1.2.0 --dry-run`. This leaves the libraries in `native/bin/` and the
+   - or locally: `./scripts/release.ps1 -Version 2.0.0 -DryRun` (Windows) or
+     `scripts/release.sh 2.0.0 --dry-run`. This leaves the libraries in `native/bin/` and the
      version in `native/go.mod` as uncommitted changes; discard them or let the release commit them.
-4. Release: run the workflow with **dry-run** cleared, or `./scripts/release.ps1 -Version 1.2.0`
-   or `scripts/release.sh 1.2.0`. Both commit `native/` as `Release v1.2.0`, create the tags
-   `v1.2.0` and `native/v1.2.0`, push the branch and tags, and ask proxy.golang.org to fetch
+4. Release: run the workflow with **dry-run** cleared, or `./scripts/release.ps1 -Version 2.0.0`
+   or `scripts/release.sh 2.0.0`. Both commit `native/` as `Release v2.0.0`, create the tags
+   `v2.0.0` and `native/v2.0.0`, push the branch and tags, and ask proxy.golang.org to fetch
    both modules. The workflow also creates the GitHub release.
-5. Check: `go list -m github.com/EdiFabric/edifabric-go-bindings/native@v1.2.0` from any folder.
+5. Check: `go list -m github.com/EdiFabric/edifabric-go-bindings/native/v2@v2.0.0` from any folder.
    The listing on pkg.go.dev appears within a few minutes.
 
 The proxy and checksum database keep a version permanently, even if the tag is deleted, so never

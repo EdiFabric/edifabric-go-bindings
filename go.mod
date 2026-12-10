@@ -1,4 +1,4 @@
-module github.com/EdiFabric/edifabric-go-bindings
+module github.com/EdiFabric/edifabric-go-bindings/v2
 
 go 1.25.0
 
